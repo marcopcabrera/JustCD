@@ -1,6 +1,7 @@
 # === SECCIÓN 1: IMPORTACIÓN DE LIBRERÍAS Y TRADUCCIÓN DIRECTA ===
 import gi
 import os
+import glob
 import threading
 import urllib.request
 import urllib.parse
@@ -14,7 +15,6 @@ import gettext
 
 # --- CARGA DEL IDIOMA FORZADO (PURA Y DIRECTA) ---
 def setup_i18n():
-    # Usar XDG_CONFIG_HOME garantiza encontrar el archivo dentro del sandbox de Flatpak
     config_dir = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
     config_path = os.path.join(config_dir, "justcd", "preferences.json")
 
@@ -24,22 +24,24 @@ def setup_i18n():
             with open(config_path, "r") as f:
                 data = json.load(f)
                 lang = data.get("language", "system")
-    except Exception as e:
-        print(f"[I18N] Error leyendo config: {e}")
+    except Exception:
+        pass
 
     localedir = "/app/share/locale"
 
-    # Si el usuario eligió un idioma específico (ej. "es", "de", "ca", etc.)
+    # Si es inglés, el código fuente ya está en inglés nativo
+    if lang == "en":
+        return gettext.gettext
+
+    # Si es un idioma específico con archivo .mo compilado
     if lang != "system":
         try:
-            # Carga el archivo .mo de ese idioma directamente a la memoria
             trans = gettext.translation("justcd", localedir=localedir, languages=[lang])
-            print(f"[I18N] ¡Idioma forzado con éxito desde configuración!: {lang}")
             return trans.gettext
-        except Exception as e:
-            print(f"[I18N AVISO] No se encontró traducción para '{lang}' ({e}). Usando base.")
+        except Exception:
+            pass
 
-    # Si es 'system' o no se pudo cargar, usar gettext normal
+    # Si es 'system', usar gettext nativo del sistema
     try:
         gettext.bindtextdomain("justcd", localedir)
         gettext.textdomain("justcd")
@@ -47,7 +49,7 @@ def setup_i18n():
     except Exception:
         return lambda s: s
 
-# La función mágica de traducción '_' ahora responde al idioma elegido
+# La función de traducción '_'
 _ = setup_i18n()
 
 # Versiones de las librerías de GNOME
@@ -60,7 +62,8 @@ gi.require_version('Gio', '2.0')
 
 from gi.repository import Adw, Gst, Gtk, GLib, Gdk, GdkPixbuf, Gio
 
-# === SECCIÓN 2: INTEGRACIÓN CON EL SISTEMA (MPRIS) ===
+
+# === SECCIÓN 2: INTEGRACIÓN CON EL SISTEMA (MPRIS / Teclas Multimedia) ===
 MPRIS_XML = """
 <!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
@@ -108,14 +111,25 @@ class MPRISService:
 
     def _on_bus_acquired(self, connection, name):
         for iface in self.node_info.interfaces:
-            connection.register_object("/org/mpris/MediaPlayer2", iface, self._handle_method_call, self._handle_get_property, None)
+            connection.register_object(
+                "/org/mpris/MediaPlayer2",
+                iface,
+                self._handle_method_call,
+                self._handle_get_property,
+                None
+            )
 
     def _handle_method_call(self, conn, sender, path, iface, method, params, invocation):
-        if method in ("PlayPause", "Play", "Pause"): GLib.idle_add(self.window._on_play_pause_clicked, None)
-        elif method == "Stop": GLib.idle_add(self.window._on_stop_clicked, None)
-        elif method == "Next": GLib.idle_add(self.window._on_next_clicked, None)
-        elif method == "Previous": GLib.idle_add(self.window._on_prev_clicked, None)
-        elif method == "Raise": GLib.idle_add(self.window.present)
+        if method in ("PlayPause", "Play", "Pause"):
+            GLib.idle_add(self.window._on_play_pause_clicked, None)
+        elif method == "Stop":
+            GLib.idle_add(self.window._on_stop_clicked, None)
+        elif method == "Next":
+            GLib.idle_add(self.window._on_next_clicked, None)
+        elif method == "Previous":
+            GLib.idle_add(self.window._on_prev_clicked, None)
+        elif method == "Raise":
+            GLib.idle_add(self.window.present)
         invocation.return_value(None)
 
     def _handle_get_property(self, conn, sender, path, iface, prop):
@@ -145,6 +159,9 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.set_title(_("Preferences"))
         self.set_transient_for(parent)
         self.parent = parent
+
+        # Tamaño amplio y cómodo
+        self.set_default_size(640, 615)
 
         page = Adw.PreferencesPage()
         page.set_title(_("General"))
@@ -202,16 +219,46 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.row_online.connect("notify::active", self._on_online_toggled)
         group_network.add(self.row_online)
 
+        # --- GRUPO 4: HARDWARE (Selector de lectoras ópticas) ---
+        group_hw = Adw.PreferencesGroup()
+        group_hw.set_title(_("Hardware"))
+
+        drives = parent._get_available_drives()
+        self.drives_list = drives
+        model_drives = Gtk.StringList.new(drives)
+
+        self.row_drive = Adw.ComboRow()
+        self.row_drive.set_title(_("Optical Drive"))
+        self.row_drive.set_subtitle(_("Select which CD drive to use"))
+        self.row_drive.set_model(model_drives)
+
+        active_dev = parent._get_active_device()
+        if active_dev in drives:
+            self.row_drive.set_selected(drives.index(active_dev))
+
+        self.row_drive.connect("notify::selected", self._on_drive_selected)
+        group_hw.add(self.row_drive)
+
         page.add(group_lang)
         page.add(group_playback)
         page.add(group_network)
+        page.add(group_hw)
         self.add(page)
+
+    def _on_drive_selected(self, row, param):
+        idx = row.get_selected()
+        selected_drive = self.drives_list[idx]
+        self.parent.pref_drive = selected_drive
+        self.parent._save_preferences()
+        print(f"[HARDWARE] Unidad activa cambiada manualmente a: {selected_drive}")
+
+        self.parent.drive_state = "READING"
+        self.parent._start_disc_read()
 
     def _on_lang_selected(self, row, param):
         idx = row.get_selected()
         self.parent.pref_language = self.LANG_CODES[idx]
         self.parent._save_preferences()
-        # Avisar al usuario que necesita reiniciar la app para aplicar el idioma
         self.row_lang.set_subtitle(_("Restart required to apply changes"))
 
     def _on_autoplay_toggled(self, row, param):
@@ -227,7 +274,7 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.parent._save_preferences()
 
 
-# === SECCIÓN 4: VENTANA PRINCIPAL DE JUSTCD ===
+# --- VENTANA PRINCIPAL DE JUSTCD ---
 class JustCDWindow(Adw.ApplicationWindow):
 
     def __init__(self, **kwargs):
@@ -235,7 +282,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.set_title("JustCD")
         self.set_default_size(860, 640)
 
-        # Estado del reproductor
+        # Variables de estado del reproductor
         self.player = None
         self.current_track = 1
         self.total_tracks = 1
@@ -254,6 +301,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.unplayed_tracks = []
         self.saved_volume_before_mute = 1.0
 
+        # Imagen original y sensor de maximización
         self.current_cover_pixbuf = None
         self.connect("notify::maximized", self._on_maximized_changed)
 
@@ -263,8 +311,10 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.pref_fetch_online = True
         self.pref_volume = 1.0
         self.pref_language = "system"
+        self.pref_drive = "/dev/sr0"
         self._load_preferences()
 
+        # Máquina de estados del hardware
         self.drive_state = "UNKNOWN"
 
         self._setup_player()
@@ -274,10 +324,45 @@ class JustCDWindow(Adw.ApplicationWindow):
 
         self._update_cover_size()
         self._setup_hardware_monitor()
-        GLib.timeout_add(1500, self._hardware_watchdog)
-        GLib.timeout_add(1500, self._check_disc_on_startup)
 
+        # Un solo vigilante (sin colisiones al arrancar)
+        GLib.timeout_add(1000, self._hardware_watchdog)
 
+    # --- DETECCIÓN DINÁMICA DE UNIDADES ÓPTICAS (Plug & Play) ---
+
+    def _get_available_drives(self):
+        drives = sorted(glob.glob("/dev/sr*"))
+        if not drives:
+            if os.path.exists("/dev/cdrom"):
+                drives = ["/dev/cdrom"]
+            else:
+                drives = ["/dev/sr0"]
+        return drives
+
+    def _get_active_device(self):
+        available = self._get_available_drives()
+        chosen = getattr(self, "pref_drive", "/dev/sr0")
+        if chosen in available:
+            return chosen
+        if available:
+            return available[0]
+        return "/dev/sr0"
+
+    def _find_drive_with_disc(self):
+        # Auto-escanea todas las lectoras para ver cuál tiene un CD dentro
+        for dev in self._get_available_drives():
+            fd = None
+            try:
+                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                status = fcntl.ioctl(fd, 0x5326, 0) # CDROM_DRIVE_STATUS
+                if status == 4: # CDS_DISC_OK
+                    return dev
+            except Exception:
+                pass
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        return None
 
     def _get_config_path(self):
         config_dir = os.path.join(GLib.get_user_config_dir(), "justcd")
@@ -295,6 +380,7 @@ class JustCDWindow(Adw.ApplicationWindow):
                     self.pref_fetch_online = data.get("fetch_online", True)
                     self.pref_volume = data.get("volume", 1.0)
                     self.pref_language = data.get("language", "system")
+                    self.pref_drive = data.get("drive", "/dev/sr0")
         except Exception:
             pass
 
@@ -306,7 +392,8 @@ class JustCDWindow(Adw.ApplicationWindow):
                 "autoeject": self.pref_autoeject,
                 "fetch_online": self.pref_fetch_online,
                 "volume": getattr(self, "pref_volume", 1.0),
-                "language": getattr(self, "pref_language", "system")
+                "language": getattr(self, "pref_language", "system"),
+                "drive": getattr(self, "pref_drive", "/dev/sr0")
             }
             with open(path, "w") as f:
                 json.dump(data, f, indent=2)
@@ -371,21 +458,90 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.time_current_label.set_label(self._format_time(target_sec))
 
     def _build_ui(self):
+        # --- ESTILO VISUAL DE PRECISIÓN MILIMÉTRICA ---
+        custom_css = Gtk.CssProvider()
+        custom_css.load_from_string("""
+        /* 1. Ambos contenedores con exactamente el mismo ángulo exterior (8px) */
+        .cover-card,
+        scrolledwindow.card {
+            background-color: alpha(currentColor, 0.03);
+            border: 1px solid alpha(currentColor, 0.07);
+            border-radius: 8px;
+        }
+
+        /* 2. Quitar fondos y bordes residuales de boxed-list */
+        scrolledwindow.card list.boxed-list {
+            background: transparent;
+            border: none;
+            border-radius: 0;
+        }
+
+        /* 3. CLAVE: Quitar la curva a las canciones para eliminar el hueco de la esquina */
+        scrolledwindow.card list.boxed-list > row,
+        scrolledwindow.card list.boxed-list > row:first-child,
+        scrolledwindow.card list.boxed-list > row:last-child {
+            border-radius: 0;
+            border-bottom: 1px solid alpha(currentColor, 0.04);
+            transition: background-color 150ms ease;
+        }
+
+        /* Hover suave al pasar el ratón */
+        scrolledwindow.card list.boxed-list > row:hover {
+            background-color: alpha(currentColor, 0.04);
+        }
+
+        /* Canción activa seleccionada (resalte translúcido suave) */
+        scrolledwindow.card list.boxed-list > row:selected {
+            background-color: alpha(currentColor, 0.09);
+            color: inherit;
+        }
+
+        /* Título de la canción activa en negrita */
+        scrolledwindow.card list.boxed-list > row:selected label.title {
+            font-weight: 700;
+        }
+
+        /* Icono de disco por defecto: etéreo y sin contraste agresivo */
+        image.placeholder-disc {
+            opacity: 0.32;
+        }
+        """)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            custom_css,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
         paned = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=24)
         paned.set_margin_top(20)
         paned.set_margin_bottom(20)
         paned.set_margin_start(24)
         paned.set_margin_end(24)
 
-        # --- PANEL IZQUIERDO (Portada y Controles) ---
+        # --- PANEL IZQUIERDO ---
         self.left_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
 
-        cover_container = Gtk.Box(halign=Gtk.Align.CENTER)
+        # Contenedor de la Portada: marco perfectamente centrado
+        self.cover_card = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER
+        )
+        self.cover_card.add_css_class("card")
+        self.cover_card.add_css_class("cover-card")
+        self.cover_card.set_overflow(Gtk.Overflow.HIDDEN)
+
         self.cover_image = Gtk.Image.new_from_icon_name("media-optical-cd-audio-symbolic")
-        self.cover_image.set_pixel_size(250)
-        self.cover_image.add_css_class("card")
-        cover_container.append(self.cover_image)
-        self.left_box.append(cover_container)
+        self.cover_image.add_css_class("placeholder-disc")
+
+        # Centrado exacto en ambos ejes
+        self.cover_image.set_halign(Gtk.Align.CENTER)
+        self.cover_image.set_valign(Gtk.Align.CENTER)
+        self.cover_image.set_hexpand(True)
+        self.cover_image.set_vexpand(True)
+
+        self.cover_card.append(self.cover_image)
+        self.left_box.append(self.cover_card)
 
         self.title_label = Gtk.Label(label=_("Insert an Audio CD"))
         self.title_label.add_css_class("title-2")
@@ -462,9 +618,11 @@ class JustCDWindow(Adw.ApplicationWindow):
 
         # Control de Volumen con Mute
         vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER)
+
         self.btn_vol_mute = Gtk.Button.new_from_icon_name("audio-volume-medium-symbolic")
         self.btn_vol_mute.add_css_class("flat")
         self.btn_vol_mute.add_css_class("circular")
+        self.btn_vol_mute.set_tooltip_text(_("Mute / Restore volume"))
         self.btn_vol_mute.connect("clicked", self._on_mute_clicked)
 
         self.vol_slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1.0, 0.05)
@@ -486,12 +644,9 @@ class JustCDWindow(Adw.ApplicationWindow):
         list_title.add_css_class("heading")
         right_box.append(list_title)
 
-        # 1. El marco ScrolledWindow con clase 'card' de Libadwaita (borde y fondo)
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_vexpand(True)
         scrolled.add_css_class("card")
-
-        # 2. LA CLAVE: Obliga a recortar cualquier canción que pase con curva de 12px
         scrolled.set_overflow(Gtk.Overflow.HIDDEN)
 
         self.track_listbox = Gtk.ListBox()
@@ -501,11 +656,10 @@ class JustCDWindow(Adw.ApplicationWindow):
         scrolled.set_child(self.track_listbox)
         right_box.append(scrolled)
 
-        # Unir ambos paneles al contenedor principal
         paned.append(self.left_box)
         paned.append(right_box)
 
-        # --- BARRA SUPERIOR (HEADERBAR) ---
+        # --- BARRA SUPERIOR ---
         toolbar = Adw.ToolbarView()
         header_bar = Adw.HeaderBar()
 
@@ -548,12 +702,6 @@ class JustCDWindow(Adw.ApplicationWindow):
 
     def _show_about_dialog(self, action, param):
         about = Adw.AboutDialog()
-
-        if hasattr(about, "set_content_height"):
-            about.set_content_height(680)
-            about.set_content_width(440)
-        elif hasattr(about, "set_default_size"):
-            about.set_default_size(440, 680)
 
         about.set_application_name("JustCD")
         about.set_version("1.0.0")
@@ -613,48 +761,73 @@ class JustCDWindow(Adw.ApplicationWindow):
 
     def _update_cover_size(self):
         is_max = self.is_maximized()
-        size = 400 if is_max else 250
+        card_size = 400 if is_max else 250
+        left_width = 540 if is_max else 380
 
         if hasattr(self, "left_box"):
-            self.left_box.set_size_request(540 if is_max else 380, -1)
+            self.left_box.set_size_request(left_width, -1)
 
-        self.cover_image.set_pixel_size(size)
+        if hasattr(self, "cover_card"):
+            self.cover_card.set_size_request(card_size, card_size)
 
         if self.current_cover_pixbuf:
-            scaled = self.current_cover_pixbuf.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+            self.cover_image.remove_css_class("placeholder-disc")
+            self.cover_image.set_pixel_size(card_size)
+            scaled = self.current_cover_pixbuf.scale_simple(card_size, card_size, GdkPixbuf.InterpType.BILINEAR)
             texture = Gdk.Texture.new_for_pixbuf(scaled)
             self.cover_image.set_from_paintable(texture)
+        else:
+            icon_size = 170 if is_max else 110
+            self.cover_image.add_css_class("placeholder-disc")
+            self.cover_image.set_pixel_size(icon_size)
+            self.cover_image.set_from_icon_name("media-optical-cd-audio-symbolic")
 
-    # --- Hardware y Estado ---
+    # --- CONTROL DE HARDWARE Y ESTADOS CON AUTO-DETECCIÓN INTELIGENTE ---
 
     def _hardware_watchdog(self):
-        if self.drive_state == "READING": return True
-        if self.player and self.player.get_state(0)[1] == Gst.State.PLAYING: return True
+        if self.drive_state == "READING":
+            return True
+        if self.player and self.player.get_state(0)[1] == Gst.State.PLAYING:
+            return True
 
-        device = "/dev/sr0" if os.path.exists("/dev/sr0") else "/dev/cdrom"
+        # 1. Comprobar primero la unidad activa
+        active_dev = self._get_active_device()
         fd = None
+        status = 0
         try:
-            fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
-            status = fcntl.ioctl(fd, 0x5326, 0)
-            os.close(fd)
-            fd = None
-
-            if status == 4:
-                if self.drive_state != "DISC_READY":
-                    self.drive_state = "READING"
-                    self._start_disc_read()
-            else:
-                if self.drive_state == "DISC_READY" or self.drive_state == "UNKNOWN":
-                    self.drive_state = "TRAY_OPEN"
-                    self._on_disc_removed()
+            fd = os.open(active_dev, os.O_RDONLY | os.O_NONBLOCK)
+            status = fcntl.ioctl(fd, 0x5326, 0) # CDROM_DRIVE_STATUS
         except Exception:
             pass
         finally:
-            if fd is not None: os.close(fd)
+            if fd is not None:
+                os.close(fd)
+
+        # 2. Si no reporta disco listo en la unidad activa, comprobar si está en otra bandeja
+        if status != 4:
+            found_dev = self._find_drive_with_disc()
+            if found_dev:
+                print(f"[AUTO-DETECT] ¡CD detectado en otra lectora! Conmutando a: {found_dev}")
+                self.pref_drive = found_dev
+                self._save_preferences()
+                active_dev = found_dev
+                status = 4
+
+        # 3. Procesar estado de forma estable
+        if status == 4:
+            if self.drive_state != "DISC_READY":
+                print(f"[HARDWARE] Disco listo en {active_dev}. Despertando y leyendo...")
+                self.drive_state = "READING"
+                self._start_disc_read(8)
+        else:
+            if self.drive_state == "DISC_READY" or self.drive_state == "UNKNOWN":
+                self.drive_state = "TRAY_OPEN"
+                self._on_disc_removed()
+
         return True
 
-    def _start_disc_read(self, retries=5):
-        device = "/dev/sr0" if os.path.exists("/dev/sr0") else "/dev/cdrom"
+    def _start_disc_read(self, retries=8):
+        device = self._get_active_device()
         fd = None
         try:
             fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
@@ -663,6 +836,7 @@ class JustCDWindow(Adw.ApplicationWindow):
             total_tracks = last_track - first_track + 1
 
             if total_tracks > 0:
+                print(f"[HARDWARE] Pistas detectadas en {device}: {total_tracks}")
                 self.drive_state = "DISC_READY"
                 self.total_tracks = total_tracks
                 self.btn_eject.set_tooltip_text(_("Eject disc"))
@@ -683,7 +857,9 @@ class JustCDWindow(Adw.ApplicationWindow):
                 self.drive_state = "TRAY_OPEN"
                 self._clear_all_metadata(_("Insert an Audio CD"))
         finally:
-            if fd is not None: os.close(fd)
+            if fd is not None:
+                os.close(fd)
+
         return False
 
     def _setup_hardware_monitor(self):
@@ -702,18 +878,22 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.btn_eject.set_tooltip_text(_("Eject disc"))
             self.title_label.set_label(_("Reading CD…"))
             self.artist_label.set_label(_("Loading tracks…"))
-            GLib.timeout_add(2500, self._start_disc_read, 5)
+            GLib.timeout_add(2500, self._start_disc_read, 8)
 
     def _on_udisks_property_changed(self, conn, sender, path, iface, signal, params):
-        if "/sr0" in path or "/drives/" in path:
+        active_node = self._get_active_device().replace("/dev/", "")
+        if f"/{active_node}" in path:
             props = params.get_child_value(1)
             disc_ejected = False
             if props.has_key("MediaAvailable"):
-                if not props.lookup_value("MediaAvailable", GLib.VariantType("b")).get_boolean(): disc_ejected = True
+                if not props.lookup_value("MediaAvailable", GLib.VariantType("b")).get_boolean():
+                    disc_ejected = True
             if props.has_key("Media"):
-                if not props.lookup_value("Media", GLib.VariantType("s")).get_string(): disc_ejected = True
+                if not props.lookup_value("Media", GLib.VariantType("s")).get_string():
+                    disc_ejected = True
 
-            if disc_ejected and not self.is_tray_open:
+            if disc_ejected and self.drive_state == "DISC_READY":
+                print(f"[HARDWARE] Disco de la unidad activa ({active_node}) expulsado.")
                 GLib.idle_add(self._on_disc_removed)
 
     def _on_disc_removed(self):
@@ -721,25 +901,6 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.is_tray_open = True
         self.btn_eject.set_tooltip_text(_("Close tray"))
         self._clear_all_metadata(_("Tray Open / No CD"))
-
-    def _check_disc_on_startup(self):
-        # Comprobar si hay disco físicamente antes de hacer nada al arrancar
-        device = "/dev/sr0" if os.path.exists("/dev/sr0") else "/dev/cdrom"
-        try:
-            fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
-            status = fcntl.ioctl(fd, 0x5326, 0) # CDROM_DRIVE_STATUS
-            os.close(fd)
-            if status == 4:  # CDS_DISC_OK (Hay disco)
-                print("[STARTUP] CD detectado en la unidad.")
-                self._start_disc_read()
-            else:
-                print("[STARTUP] Unidad vacía.")
-                self.drive_state = "TRAY_OPEN"
-                self._clear_all_metadata(_("Insert an Audio CD"))
-        except Exception:
-            pass
-        return False
-
 
     def _populate_tracklist_default(self, total):
         self.current_indicator = None
@@ -756,7 +917,6 @@ class JustCDWindow(Adw.ApplicationWindow):
             row.set_subtitle_lines(1)
 
             indicator = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic")
-            indicator.add_css_class("accent")
             indicator.set_visible(False)
             row.add_suffix(indicator)
             row.indicator = indicator
@@ -769,6 +929,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         if row1:
             self.ignore_row_activated = True
             self.track_listbox.select_row(row1)
+            row1.grab_focus()
             self.ignore_row_activated = False
 
         self._set_controls_sensitive(True)
@@ -805,7 +966,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.title_label.set_label(_("Identifying album…"))
         self.artist_label.set_label(_("Querying MusicBrainz…"))
 
-        device = "/dev/sr0" if os.path.exists("/dev/sr0") else "/dev/cdrom"
+        device = self._get_active_device()
         probe_pipe = Gst.parse_launch(f"cdiocddasrc device={device} ! fakesink")
         bus = probe_pipe.get_bus()
         bus.add_signal_watch()
@@ -850,8 +1011,7 @@ class JustCDWindow(Adw.ApplicationWindow):
             loader = GdkPixbuf.PixbufLoader()
             loader.write(data)
             loader.close()
-            pixbuf = loader.get_pixbuf()
-            if pixbuf: return pixbuf.scale_simple(400, 400, GdkPixbuf.InterpType.BILINEAR)
+            return loader.get_pixbuf()
         return None
 
     def _fetch_metadata_and_cover(self, discid):
@@ -936,7 +1096,6 @@ class JustCDWindow(Adw.ApplicationWindow):
                 row.add_suffix(dur_label)
 
             indicator = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic")
-            indicator.add_css_class("accent")
             indicator.set_visible(False)
             row.add_suffix(indicator)
             row.indicator = indicator
@@ -959,7 +1118,7 @@ class JustCDWindow(Adw.ApplicationWindow):
     # --- GStreamer ---
 
     def _on_source_setup(self, playbin, source):
-        device_path = "/dev/sr0" if os.path.exists("/dev/sr0") else "/dev/cdrom"
+        device_path = self._get_active_device()
         if source.find_property("device"):
             source.set_property("device", device_path)
 
@@ -1162,16 +1321,17 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.time_current_label.set_label(self._format_time(pos_seconds))
         return True
 
-    # --- Expulsión de Bandeja ---
+    # --- Expulsión de Bandeja (Unidad activa) ---
 
     def _on_eject_clicked(self, button):
         self._set_ui_stopped()
-        device = "/dev/sr0" if os.path.exists("/dev/sr0") else "/dev/cdrom"
+        device = self._get_active_device()
+        CDROMCLOSETRAY = 0x5319
 
         if self.drive_state == "TRAY_OPEN":
             try:
                 fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
-                fcntl.ioctl(fd, 0x5319, 0) # CDROMCLOSETRAY
+                fcntl.ioctl(fd, CDROMCLOSETRAY, 0)
                 os.close(fd)
             except Exception:
                 subprocess.run(["flatpak-spawn", "--host", "eject", "-t", device], capture_output=True)
@@ -1179,14 +1339,23 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.btn_eject.set_tooltip_text(_("Eject disc"))
             self.title_label.set_label(_("Reading CD…"))
             self.artist_label.set_label(_("Loading tracks…"))
-            GLib.timeout_add(1500, self._start_disc_read, 5)
+            GLib.timeout_add(1500, self._start_disc_read, 8)
             return
 
         try:
+            active_node = device.replace("/dev/", "")
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-            block_proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2/block_devices/sr0", "org.freedesktop.UDisks2.Block", None)
+            block_proxy = Gio.DBusProxy.new_sync(
+                bus, Gio.DBusProxyFlags.NONE, None,
+                "org.freedesktop.UDisks2", f"/org/freedesktop/UDisks2/block_devices/{active_node}",
+                "org.freedesktop.UDisks2.Block", None
+            )
             drive_path = block_proxy.get_cached_property("Drive").get_string()
-            drive_proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, "org.freedesktop.UDisks2", drive_path, "org.freedesktop.UDisks2.Drive", None)
+            drive_proxy = Gio.DBusProxy.new_sync(
+                bus, Gio.DBusProxyFlags.NONE, None,
+                "org.freedesktop.UDisks2", drive_path,
+                "org.freedesktop.UDisks2.Drive", None
+            )
             drive_proxy.call_sync("Eject", GLib.Variant("(a{sv})", ({},)), Gio.DBusCallFlags.NONE, -1, None)
         except Exception:
             subprocess.run(["flatpak-spawn", "--host", "eject", device], capture_output=True)
