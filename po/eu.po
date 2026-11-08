@@ -141,3 +141,12 @@ msgstr "Sistemaren lehenetsia"
 
 msgid "Restart required to apply changes"
 msgstr "Berrabiarazi behar da aldaketak aplikatzeko"
+
+msgid "Hardware"
+msgstr "Hardwarea"
+
+msgid "Optical Drive"
+msgstr "Unitate optikoa"
+
+msgid "Select which CD drive to use"
+msgstr "Hautatu zein CD unitate erabili"

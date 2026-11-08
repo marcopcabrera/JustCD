@@ -141,3 +141,12 @@ msgstr "Predeterminat del sistema"
 
 msgid "Restart required to apply changes"
 msgstr "Cal reiniciar per aplicar els canvis"
+
+msgid "Hardware"
+msgstr "Maquinari"
+
+msgid "Optical Drive"
+msgstr "Unitat òptica"
+
+msgid "Select which CD drive to use"
+msgstr "Seleccioneu quina unitat de CD voleu utilitzar"

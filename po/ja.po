@@ -141,3 +141,12 @@ msgstr "システムデフォルト"
 
 msgid "Restart required to apply changes"
 msgstr "変更を適用するには再起動が必要です"
+
+msgid "Hardware"
+msgstr "ハードウェア"
+
+msgid "Optical Drive"
+msgstr "光学ドライブ"
+
+msgid "Select which CD drive to use"
+msgstr "使用するCDドライブを選択"

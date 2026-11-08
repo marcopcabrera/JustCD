@@ -141,3 +141,12 @@ msgstr "Системный по умолчанию"
 
 msgid "Restart required to apply changes"
 msgstr "Для применения изменений требуется перезапуск"
+
+msgid "Hardware"
+msgstr "Оборудование"
+
+msgid "Optical Drive"
+msgstr "Оптический привод"
+
+msgid "Select which CD drive to use"
+msgstr "Выберите используемый компакт-дисковод"

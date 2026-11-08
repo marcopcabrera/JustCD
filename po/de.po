@@ -141,3 +141,12 @@ msgstr "Systemstandard"
 
 msgid "Restart required to apply changes"
 msgstr "Neustart erforderlich, um Änderungen zu übernehmen"
+
+msgid "Hardware"
+msgstr "Hardware"
+
+msgid "Optical Drive"
+msgstr "Optisches Laufwerk"
+
+msgid "Select which CD drive to use"
+msgstr "Wählen Sie das zu verwendende CD-Laufwerk aus"

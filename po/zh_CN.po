@@ -141,3 +141,12 @@ msgstr "系统默认"
 
 msgid "Restart required to apply changes"
 msgstr "需要重启以应用更改"
+
+msgid "Hardware"
+msgstr "硬件"
+
+msgid "Optical Drive"
+msgstr "光盘驱动器"
+
+msgid "Select which CD drive to use"
+msgstr "选择要使用的光驱"

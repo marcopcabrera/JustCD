@@ -141,3 +141,12 @@ msgstr "Par défaut du système"
 
 msgid "Restart required to apply changes"
 msgstr "Redémarrage requis pour appliquer les modifications"
+
+msgid "Hardware"
+msgstr "Matériel"
+
+msgid "Optical Drive"
+msgstr "Lecteur optique"
+
+msgid "Select which CD drive to use"
+msgstr "Sélectionnez le lecteur de CD à utiliser"
