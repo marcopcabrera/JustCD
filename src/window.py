@@ -704,7 +704,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         about = Adw.AboutDialog()
 
         about.set_application_name("JustCD")
-        about.set_version("1.0.0")
+        about.set_version("1.1.0")
         about.set_developer_name("Marco P. Cabrera")
         about.set_application_icon("io.github.marcopcabrera.JustCD")
 

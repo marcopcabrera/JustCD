@@ -48,6 +48,31 @@
   </screenshots>
 
   <releases>
+    <release version="1.1.0" date="2026-11-08">
+      <description translate="no">
+        <p>Hardware and user interface update.</p>
+        <ul>
+          <li>Smart auto-detection for multiple optical drives (internal and external USB).</li>
+          <li>Manual optical drive selector in Preferences.</li>
+          <li>Refined cover art and tracklist styling with unified 8px border radius.</li>
+          <li>Updated translations for all 12 supported languages.</li>
+        </ul>
+      </description>
+    </release>
+
+    <release version="1.0.0" date="2026-11-01">
+      <description translate="no">
+        <p>Initial release of JustCD.</p>
+        <ul>
+          <li>Full CD playback with track navigation.</li>
+          <li>MusicBrainz metadata and high-definition cover art.</li>
+          <li>Libadwaita interface with preferences and keyboard shortcuts.</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+
+  <releases>
     <release version="1.0.0" date="2026-11-01">
       <description translate="no">
         <p>Initial release of JustCD.</p>
