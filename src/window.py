@@ -277,6 +277,8 @@ class JustCDWindow(Adw.ApplicationWindow):
         GLib.timeout_add(1500, self._hardware_watchdog)
         GLib.timeout_add(1500, self._check_disc_on_startup)
 
+
+
     def _get_config_path(self):
         config_dir = os.path.join(GLib.get_user_config_dir(), "justcd")
         os.makedirs(config_dir, exist_ok=True)
@@ -375,7 +377,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         paned.set_margin_start(24)
         paned.set_margin_end(24)
 
-        # Panel Izquierdo
+        # --- PANEL IZQUIERDO (Portada y Controles) ---
         self.left_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
 
         cover_container = Gtk.Box(halign=Gtk.Align.CENTER)
@@ -407,10 +409,12 @@ class JustCDWindow(Adw.ApplicationWindow):
         time_labels_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.time_current_label = Gtk.Label(label="00:00")
         self.time_current_label.add_css_class("dim-label")
+
         self.time_total_label = Gtk.Label(label="00:00")
         self.time_total_label.add_css_class("dim-label")
         self.time_total_label.set_hexpand(True)
         self.time_total_label.set_halign(Gtk.Align.END)
+
         time_labels_box.append(self.time_current_label)
         time_labels_box.append(self.time_total_label)
         progress_box.append(self.time_slider)
@@ -456,12 +460,11 @@ class JustCDWindow(Adw.ApplicationWindow):
         controls_box.append(self.btn_repeat)
         self.left_box.append(controls_box)
 
-        # Volumen
+        # Control de Volumen con Mute
         vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, halign=Gtk.Align.CENTER)
         self.btn_vol_mute = Gtk.Button.new_from_icon_name("audio-volume-medium-symbolic")
         self.btn_vol_mute.add_css_class("flat")
         self.btn_vol_mute.add_css_class("circular")
-        self.btn_vol_mute.set_tooltip_text(_("Mute / Restore volume"))
         self.btn_vol_mute.connect("clicked", self._on_mute_clicked)
 
         self.vol_slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1.0, 0.05)
@@ -469,11 +472,12 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.vol_slider.set_size_request(150, -1)
         self.vol_slider.set_draw_value(False)
         self.vol_slider.connect("value-changed", self._on_volume_changed)
+
         vol_box.append(self.btn_vol_mute)
         vol_box.append(self.vol_slider)
         self.left_box.append(vol_box)
 
-        # Panel Derecho (Tracklist)
+        # --- PANEL DERECHO (Tracklist con esquinas redondeadas permanentes) ---
         right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         right_box.set_hexpand(True)
         right_box.set_size_request(240, -1)
@@ -482,18 +486,26 @@ class JustCDWindow(Adw.ApplicationWindow):
         list_title.add_css_class("heading")
         right_box.append(list_title)
 
+        # 1. El marco ScrolledWindow con clase 'card' de Libadwaita (borde y fondo)
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_vexpand(True)
+        scrolled.add_css_class("card")
+
+        # 2. LA CLAVE: Obliga a recortar cualquier canción que pase con curva de 12px
+        scrolled.set_overflow(Gtk.Overflow.HIDDEN)
+
         self.track_listbox = Gtk.ListBox()
         self.track_listbox.add_css_class("boxed-list")
         self.track_listbox.connect("row-activated", self._on_track_row_activated)
+
         scrolled.set_child(self.track_listbox)
         right_box.append(scrolled)
 
+        # Unir ambos paneles al contenedor principal
         paned.append(self.left_box)
         paned.append(right_box)
 
-        # Barra Superior
+        # --- BARRA SUPERIOR (HEADERBAR) ---
         toolbar = Adw.ToolbarView()
         header_bar = Adw.HeaderBar()
 
