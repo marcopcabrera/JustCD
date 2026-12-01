@@ -14,9 +14,9 @@
         "--device=all",
         "--socket=pulseaudio",
         "--own-name=org.mpris.MediaPlayer2.*",
-        "--system-talk-name=org.freedesktop.UDisks2"
+        "--system-talk-name=org.freedesktop.UDisks2",
+        "--talk-name=org.freedesktop.Flatpak"
     ],
-
     "cleanup" : [
         "/include",
         "/lib/pkgconfig",
@@ -62,7 +62,6 @@
                 "echo 'Version: 10.2' >> /app/lib/pkgconfig/cdparanoia.pc",
                 "echo 'Libs: -L${libdir} -lcdio_paranoia' >> /app/lib/pkgconfig/cdparanoia.pc",
                 "echo 'Cflags: -I${includedir}/cdio' >> /app/lib/pkgconfig/cdparanoia.pc",
-
                 "echo 'prefix=/app' > /app/lib/pkgconfig/cdda.pc",
                 "echo 'exec_prefix=${prefix}' >> /app/lib/pkgconfig/cdda.pc",
                 "echo 'libdir=${exec_prefix}/lib' >> /app/lib/pkgconfig/cdda.pc",
@@ -75,7 +74,7 @@
                 "echo 'Cflags: -I${includedir}/cdio' >> /app/lib/pkgconfig/cdda.pc"
             ]
         },
- {
+        {
             "name" : "gst-plugins-ugly",
             "buildsystem" : "meson",
             "config-opts" : [
@@ -97,12 +96,11 @@
             "builddir" : true,
             "buildsystem" : "meson",
             "sources" : [
-    {
-        "type" : "git",
-        "url" : "https://github.com/marcopcabrera/JustCD.git",
-        "tag" : "v1.0.0"
-    }
-]
+                {
+                    "type" : "dir",
+                    "path" : "."
+                }
+            ]
         }
     ]
 }
