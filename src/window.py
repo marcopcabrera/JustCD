@@ -1,6 +1,8 @@
 # === SECCIÓN 1: IMPORTACIÓN DE LIBRERÍAS Y TRADUCCIÓN DIRECTA ===
 import gi
 import os
+import io
+import math
 import glob
 import threading
 import urllib.request
@@ -10,7 +12,6 @@ import fcntl
 import random
 import subprocess
 import struct
-import re
 import gettext
 
 # --- CARGA DEL IDIOMA FORZADO (PURA Y DIRECTA) ---
@@ -28,10 +29,12 @@ def setup_i18n():
         pass
 
     localedir = "/app/share/locale"
+    if not os.path.isdir(localedir):
+        localedir = "/usr/share/locale"
 
-    # Si es inglés, el código fuente ya está en inglés nativo
+    # Si es inglés, el código fuente ya está en inglés nativo (evita heredar el idioma del SO)
     if lang == "en":
-        return gettext.gettext
+        return lambda s: s
 
     # Si es un idioma específico con archivo .mo compilado
     if lang != "system":
@@ -59,8 +62,9 @@ gi.require_version('Gst', '1.0')
 gi.require_version('Gdk', '4.0')
 gi.require_version('GdkPixbuf', '2.0')
 gi.require_version('Gio', '2.0')
+gi.require_version('Pango', '1.0')
 
-from gi.repository import Adw, Gst, Gtk, GLib, Gdk, GdkPixbuf, Gio
+from gi.repository import Adw, Gst, Gtk, GLib, Gdk, GdkPixbuf, Gio, Pango
 
 
 # === SECCIÓN 2: INTEGRACIÓN CON EL SISTEMA (MPRIS / Teclas Multimedia) ===
@@ -75,6 +79,7 @@ MPRIS_XML = """
     <property name="CanRaise" type="b" access="read"/>
     <property name="HasTrackList" type="b" access="read"/>
     <property name="Identity" type="s" access="read"/>
+    <property name="DesktopEntry" type="s" access="read"/>
     <property name="SupportedUriSchemes" type="as" access="read"/>
     <property name="SupportedMimeTypes" type="as" access="read"/>
   </interface>
@@ -99,6 +104,7 @@ MPRIS_XML = """
 class MPRISService:
     def __init__(self, window):
         self.window = window
+        self.connection = None
         self.node_info = Gio.DBusNodeInfo.new_for_xml(MPRIS_XML)
         self.owner_id = Gio.bus_own_name(
             Gio.BusType.SESSION,
@@ -110,6 +116,7 @@ class MPRISService:
         )
 
     def _on_bus_acquired(self, connection, name):
+        self.connection = connection
         for iface in self.node_info.interfaces:
             connection.register_object(
                 "/org/mpris/MediaPlayer2",
@@ -119,9 +126,49 @@ class MPRISService:
                 None
             )
 
+    def _get_metadata_variant(self):
+        artist = getattr(self.window, "current_track_artist", self.window.current_artist)
+        metadata = {
+            'mpris:trackid': GLib.Variant('o', f"/org/mpris/MediaPlayer2/Track/{self.window.current_track}"),
+            'xesam:title': GLib.Variant('s', self.window.title_label.get_label()),
+            'xesam:artist': GLib.Variant('as', [artist]),
+            'xesam:album': GLib.Variant('s', self.window.current_album),
+        }
+        if getattr(self.window, "current_cover_uri", None):
+            metadata['mpris:artUrl'] = GLib.Variant('s', self.window.current_cover_uri)
+        if getattr(self.window, "duration_seconds", 0) > 0:
+            metadata['mpris:length'] = GLib.Variant('x', int(self.window.duration_seconds * 1_000_000))
+        return GLib.Variant('a{sv}', metadata)
+
+    def notify_properties_changed(self):
+        if not self.connection:
+            return
+        changed = {
+            "PlaybackStatus": GLib.Variant('s', self.window.mpris_status),
+            "Metadata": self._get_metadata_variant(),
+        }
+        try:
+            self.connection.emit_signal(
+                None,
+                "/org/mpris/MediaPlayer2",
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                GLib.Variant("(sa{sv}as)", (
+                    "org.mpris.MediaPlayer2.Player",
+                    changed,
+                    []
+                ))
+            )
+        except Exception:
+            pass
+
     def _handle_method_call(self, conn, sender, path, iface, method, params, invocation):
-        if method in ("PlayPause", "Play", "Pause"):
+        if method == "PlayPause":
             GLib.idle_add(self.window._on_play_pause_clicked, None)
+        elif method == "Play":
+            GLib.idle_add(self.window._mpris_play)
+        elif method == "Pause":
+            GLib.idle_add(self.window._mpris_pause)
         elif method == "Stop":
             GLib.idle_add(self.window._on_stop_clicked, None)
         elif method == "Next":
@@ -130,25 +177,29 @@ class MPRISService:
             GLib.idle_add(self.window._on_prev_clicked, None)
         elif method == "Raise":
             GLib.idle_add(self.window.present)
+        elif method == "Quit":
+            GLib.idle_add(self.window.close)
         invocation.return_value(None)
 
     def _handle_get_property(self, conn, sender, path, iface, prop):
         if iface == "org.mpris.MediaPlayer2":
-            if prop == "Identity": return GLib.Variant('s', "JustCD")
-            elif prop in ("CanQuit", "CanRaise"): return GLib.Variant('b', True)
-            elif prop == "HasTrackList": return GLib.Variant('b', False)
-            elif prop in ("SupportedUriSchemes", "SupportedMimeTypes"): return GLib.Variant('as', ["cdda"])
+            if prop == "Identity":
+                return GLib.Variant('s', "JustCD")
+            elif prop == "DesktopEntry":
+                return GLib.Variant('s', "io.github.marcopcabrera.JustCD")
+            elif prop in ("CanQuit", "CanRaise"):
+                return GLib.Variant('b', True)
+            elif prop == "HasTrackList":
+                return GLib.Variant('b', False)
+            elif prop in ("SupportedUriSchemes", "SupportedMimeTypes"):
+                return GLib.Variant('as', ["cdda"])
         elif iface == "org.mpris.MediaPlayer2.Player":
-            if prop == "PlaybackStatus": return GLib.Variant('s', self.window.mpris_status)
-            elif prop in ("CanControl", "CanPlay", "CanPause", "CanGoNext", "CanGoPrevious"): return GLib.Variant('b', True)
+            if prop == "PlaybackStatus":
+                return GLib.Variant('s', self.window.mpris_status)
+            elif prop in ("CanControl", "CanPlay", "CanPause", "CanGoNext", "CanGoPrevious"):
+                return GLib.Variant('b', True)
             elif prop == "Metadata":
-                metadata = {
-                    'mpris:trackid': GLib.Variant('o', f"/org/mpris/MediaPlayer2/Track/{self.window.current_track}"),
-                    'xesam:title': GLib.Variant('s', self.window.title_label.get_label()),
-                    'xesam:artist': GLib.Variant('as', [self.window.current_artist]),
-                    'xesam:album': GLib.Variant('s', self.window.current_album),
-                }
-                return GLib.Variant('a{sv}', metadata)
+                return self._get_metadata_variant()
         return None
 
 
@@ -252,6 +303,9 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.parent._save_preferences()
         print(f"[HARDWARE] Unidad activa cambiada manualmente a: {selected_drive}")
 
+        self.parent._set_ui_stopped()
+        self.parent.disc_session_id += 1
+        self.parent.mbid_fetched = False
         self.parent.drive_state = "READING"
         self.parent._start_disc_read()
 
@@ -289,10 +343,14 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.duration_seconds = 0
         self.is_seeking = False
         self.timer_id = None
+        self._vol_save_timer_id = None
+        self._watchdog_id = None
         self.mpris_status = "Stopped"
         self.current_artist = _("Audio CD")
+        self.current_track_artist = _("Audio CD")
         self.current_album = _("Unknown")
         self.mbid_fetched = False
+        self.disc_session_id = 0
         self.current_indicator = None
 
         self.ignore_row_activated = False
@@ -301,9 +359,13 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.unplayed_tracks = []
         self.saved_volume_before_mute = 1.0
 
-        # Imagen original y sensor de maximización
+        # Imagen original, caché MPRIS y sensores de ventana
         self.current_cover_pixbuf = None
+        self.current_cover_path = None
+        self.current_cover_uri = None
+        self._cover_counter = 0
         self.connect("notify::maximized", self._on_maximized_changed)
+        self.connect("close-request", self._on_close_request)
 
         # Preferencias
         self.pref_autoplay = False
@@ -326,7 +388,30 @@ class JustCDWindow(Adw.ApplicationWindow):
         self._setup_hardware_monitor()
 
         # Un solo vigilante (sin colisiones al arrancar)
-        GLib.timeout_add(1000, self._hardware_watchdog)
+        self._watchdog_id = GLib.timeout_add(1000, self._hardware_watchdog)
+
+    def _on_close_request(self, window):
+        if self._watchdog_id:
+            GLib.source_remove(self._watchdog_id)
+            self._watchdog_id = None
+        if self.timer_id:
+            GLib.source_remove(self.timer_id)
+            self.timer_id = None
+        if self._vol_save_timer_id:
+            GLib.source_remove(self._vol_save_timer_id)
+            self._vol_save_timer_id = None
+            self._save_preferences()
+        if self.player:
+            self.player.set_state(Gst.State.NULL)
+        if self.current_cover_path and os.path.exists(self.current_cover_path):
+            try:
+                os.remove(self.current_cover_path)
+            except Exception:
+                pass
+        if hasattr(self, "mpris") and self.mpris and self.mpris.owner_id:
+            Gio.bus_unown_name(self.mpris.owner_id)
+            self.mpris.owner_id = 0
+        return False
 
     # --- DETECCIÓN DINÁMICA DE UNIDADES ÓPTICAS (Plug & Play) ---
 
@@ -354,8 +439,8 @@ class JustCDWindow(Adw.ApplicationWindow):
             fd = None
             try:
                 fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
-                status = fcntl.ioctl(fd, 0x5326, 0) # CDROM_DRIVE_STATUS
-                if status == 4: # CDS_DISC_OK
+                status = fcntl.ioctl(fd, 0x5326, 0)  # CDROM_DRIVE_STATUS
+                if status == 4:  # CDS_DISC_OK
                     return dev
             except Exception:
                 pass
@@ -428,11 +513,11 @@ class JustCDWindow(Adw.ApplicationWindow):
                 self._on_prev_clicked(self.btn_prev)
                 return True
         elif keyval == Gdk.KEY_Right:
-            if self.player and self.player.get_state(0)[1] == Gst.State.PLAYING:
+            if self.player and self.player.get_state(0)[1] in (Gst.State.PLAYING, Gst.State.PAUSED):
                 self._seek_relative(5)
                 return True
         elif keyval == Gdk.KEY_Left:
-            if self.player and self.player.get_state(0)[1] == Gst.State.PLAYING:
+            if self.player and self.player.get_state(0)[1] in (Gst.State.PLAYING, Gst.State.PAUSED):
                 self._seek_relative(-5)
                 return True
         elif (keyval in (Gdk.KEY_e, Gdk.KEY_E)) and is_ctrl:
@@ -444,6 +529,9 @@ class JustCDWindow(Adw.ApplicationWindow):
                 return True
         elif (keyval == Gdk.KEY_comma) and is_ctrl:
             self._show_preferences_dialog()
+            return True
+        elif keyval == Gdk.KEY_F1 or (keyval == Gdk.KEY_question and is_ctrl):
+            self._show_shortcuts_window()
             return True
         return False
 
@@ -545,12 +633,12 @@ class JustCDWindow(Adw.ApplicationWindow):
 
         self.title_label = Gtk.Label(label=_("Insert an Audio CD"))
         self.title_label.add_css_class("title-2")
-        self.title_label.set_ellipsize(3)
+        self.title_label.set_ellipsize(Pango.EllipsizeMode.END)
 
         self.artist_label = Gtk.Label(label=_("Audio CD"))
         self.artist_label.add_css_class("dim-label")
         self.artist_label.add_css_class("subtitle")
-        self.artist_label.set_ellipsize(3)
+        self.artist_label.set_ellipsize(Pango.EllipsizeMode.END)
 
         self.left_box.append(self.title_label)
         self.left_box.append(self.artist_label)
@@ -630,6 +718,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.vol_slider.set_size_request(150, -1)
         self.vol_slider.set_draw_value(False)
         self.vol_slider.connect("value-changed", self._on_volume_changed)
+        self._update_volume_icon(self.pref_volume)
 
         vol_box.append(self.btn_vol_mute)
         vol_box.append(self.vol_slider)
@@ -664,6 +753,8 @@ class JustCDWindow(Adw.ApplicationWindow):
         header_bar = Adw.HeaderBar()
 
         app_icon_symbolic = Gtk.Image.new_from_icon_name("io.github.marcopcabrera.JustCD-symbolic")
+        app_icon_symbolic.set_pixel_size(16)
+        app_icon_symbolic.set_margin_start(9)
         header_bar.pack_start(app_icon_symbolic)
 
         self.btn_eject = Gtk.Button.new_from_icon_name("media-eject-symbolic")
@@ -756,6 +847,10 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.vol_slider.set_sensitive(sensitive)
         self.btn_vol_mute.set_sensitive(sensitive)
 
+    def _notify_mpris(self):
+        if hasattr(self, "mpris") and self.mpris:
+            self.mpris.notify_properties_changed()
+
     def _on_maximized_changed(self, window, param):
         self._update_cover_size()
 
@@ -796,7 +891,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         status = 0
         try:
             fd = os.open(active_dev, os.O_RDONLY | os.O_NONBLOCK)
-            status = fcntl.ioctl(fd, 0x5326, 0) # CDROM_DRIVE_STATUS
+            status = fcntl.ioctl(fd, 0x5326, 0)  # CDROM_DRIVE_STATUS
         except Exception:
             pass
         finally:
@@ -837,14 +932,17 @@ class JustCDWindow(Adw.ApplicationWindow):
 
             if total_tracks > 0:
                 print(f"[HARDWARE] Pistas detectadas en {device}: {total_tracks}")
+                self.disc_session_id += 1
+                session_id = self.disc_session_id
+                self.mbid_fetched = False
                 self.drive_state = "DISC_READY"
                 self.total_tracks = total_tracks
                 self.btn_eject.set_tooltip_text(_("Eject disc"))
 
                 GLib.idle_add(self._populate_tracklist_default, total_tracks)
 
-                if self.pref_fetch_online and not self.mbid_fetched:
-                    GLib.idle_add(self._fetch_tags_silent_probe)
+                if self.pref_fetch_online:
+                    GLib.idle_add(self._fetch_tags_silent_probe, session_id)
                 elif self.pref_autoplay:
                     GLib.idle_add(self._play_track, 1)
 
@@ -867,50 +965,72 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.vol_monitor = Gio.VolumeMonitor.get()
             self.vol_monitor.connect("mount-added", self._on_gvfs_mount_added)
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-            bus.signal_subscribe("org.freedesktop.UDisks2", "org.freedesktop.DBus.Properties", "PropertiesChanged", None, None, Gio.DBusSignalFlags.NONE, self._on_udisks_property_changed, None)
+            bus.signal_subscribe(
+                "org.freedesktop.UDisks2",
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                None,
+                None,
+                Gio.DBusSignalFlags.NONE,
+                self._on_udisks_property_changed
+            )
         except Exception:
             pass
 
     def _on_gvfs_mount_added(self, monitor, mount):
         scheme = mount.get_default_location().get_uri_scheme()
         if scheme == "cdda" or "Audio" in mount.get_name():
-            self.is_tray_open = False
+            if self.drive_state in ("READING", "DISC_READY"):
+                return
+            self.drive_state = "READING"
             self.btn_eject.set_tooltip_text(_("Eject disc"))
             self.title_label.set_label(_("Reading CD…"))
             self.artist_label.set_label(_("Loading tracks…"))
             GLib.timeout_add(2500, self._start_disc_read, 8)
 
-    def _on_udisks_property_changed(self, conn, sender, path, iface, signal, params):
+    def _on_udisks_property_changed(self, conn, sender, path, iface, signal, params, *user_data):
         active_node = self._get_active_device().replace("/dev/", "")
         if f"/{active_node}" in path:
             props = params.get_child_value(1)
             disc_ejected = False
-            if props.has_key("MediaAvailable"):
-                if not props.lookup_value("MediaAvailable", GLib.VariantType("b")).get_boolean():
-                    disc_ejected = True
-            if props.has_key("Media"):
-                if not props.lookup_value("Media", GLib.VariantType("s")).get_string():
-                    disc_ejected = True
+
+            media_avail = props.lookup_value("MediaAvailable", GLib.VariantType("b"))
+            if media_avail is not None and not media_avail.get_boolean():
+                disc_ejected = True
+
+            media_val = props.lookup_value("Media", GLib.VariantType("s"))
+            if media_val is not None and not media_val.get_string():
+                disc_ejected = True
 
             if disc_ejected and self.drive_state == "DISC_READY":
                 print(f"[HARDWARE] Disco de la unidad activa ({active_node}) expulsado.")
                 GLib.idle_add(self._on_disc_removed)
 
     def _on_disc_removed(self):
+        self.drive_state = "TRAY_OPEN"
+        self.disc_session_id += 1
         self._set_ui_stopped()
-        self.is_tray_open = True
         self.btn_eject.set_tooltip_text(_("Close tray"))
         self._clear_all_metadata(_("Tray Open / No CD"))
+        return False
 
     def _populate_tracklist_default(self, total):
         self.current_indicator = None
+        self.current_artist = _("Audio CD")
+        self.current_track_artist = _("Audio CD")
+        self.current_album = _("Unknown")
+        self.current_track = 1
+
         while row := self.track_listbox.get_row_at_index(0):
             self.track_listbox.remove(row)
 
         for i in range(1, total + 1):
+            raw_title = _("Track %d") % i
             row = Adw.ActionRow()
-            row.set_title(_("Track %d") % i)
-            row.set_subtitle(_("Audio CD"))
+            row.set_title(GLib.markup_escape_text(raw_title))
+            row.set_subtitle(GLib.markup_escape_text(_("Audio CD")))
+            row.raw_title = raw_title
+            row.raw_artist = _("Audio CD")
             row.track_num = i
             row.set_activatable(True)
             row.set_title_lines(1)
@@ -933,17 +1053,31 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.ignore_row_activated = False
 
         self._set_controls_sensitive(True)
+        self._notify_mpris()
         return False
 
     def _clear_all_metadata(self, status_msg=None):
-        if status_msg is None: status_msg = _("Insert an Audio CD")
+        if status_msg is None:
+            status_msg = _("Insert an Audio CD")
         self.title_label.set_label(status_msg)
         self.artist_label.set_label(_("Audio CD"))
+        self.current_artist = _("Audio CD")
+        self.current_track_artist = _("Audio CD")
+        self.current_album = _("Unknown")
         self.cover_image.set_from_icon_name("media-optical-cd-audio-symbolic")
         self.mbid_fetched = False
         self.total_tracks = 1
         self.current_track = 1
+        self.duration_seconds = 0
         self.current_cover_pixbuf = None
+        self.current_cover_uri = None
+
+        if self.current_cover_path and os.path.exists(self.current_cover_path):
+            try:
+                os.remove(self.current_cover_path)
+            except Exception:
+                pass
+        self.current_cover_path = None
 
         self.btn_play_pause.remove_css_class("suggested-action")
         self._set_controls_sensitive(False)
@@ -960,9 +1094,16 @@ class JustCDWindow(Adw.ApplicationWindow):
         while row := self.track_listbox.get_row_at_index(0):
             self.track_listbox.remove(row)
 
+        self._notify_mpris()
+
     # --- Sonda Silenciosa e Internet ---
 
-    def _fetch_tags_silent_probe(self):
+    def _fetch_tags_silent_probe(self, session_id=None):
+        if session_id is None:
+            session_id = self.disc_session_id
+        if session_id != self.disc_session_id or self.drive_state != "DISC_READY":
+            return False
+
         self.title_label.set_label(_("Identifying album…"))
         self.artist_label.set_label(_("Querying MusicBrainz…"))
 
@@ -972,40 +1113,62 @@ class JustCDWindow(Adw.ApplicationWindow):
         bus.add_signal_watch()
 
         def _on_probe_msg(b, msg):
+            if session_id != self.disc_session_id:
+                probe_pipe.set_state(Gst.State.NULL)
+                return
+
             if msg.type == Gst.MessageType.TAG:
                 tag_list = msg.parse_tag()
                 discid = None
                 succ, val = tag_list.get_string("musicbrainz-discid")
-                if succ and val: discid = val
+                if succ and val:
+                    discid = val
                 else:
                     succ, val = tag_list.get_string("discid")
-                    if succ and val: discid = val
+                    if succ and val:
+                        discid = val
 
                 if discid and not self.mbid_fetched:
                     self.mbid_fetched = True
                     probe_pipe.set_state(Gst.State.NULL)
-                    threading.Thread(target=self._fetch_metadata_and_cover, args=(discid,), daemon=True).start()
+                    threading.Thread(
+                        target=self._fetch_metadata_and_cover,
+                        args=(discid, session_id),
+                        daemon=True
+                    ).start()
 
             elif msg.type in (Gst.MessageType.ERROR, Gst.MessageType.EOS):
                 probe_pipe.set_state(Gst.State.NULL)
-                GLib.idle_add(self._restore_offline_ui)
+                GLib.idle_add(self._restore_offline_ui, session_id)
+
+        def _on_probe_timeout():
+            probe_pipe.set_state(Gst.State.NULL)
+            if session_id == self.disc_session_id and not self.mbid_fetched:
+                self._restore_offline_ui(session_id)
+            return False
 
         bus.connect("message", _on_probe_msg)
         probe_pipe.set_state(Gst.State.PLAYING)
-        GLib.timeout_add(1500, lambda: probe_pipe.set_state(Gst.State.NULL) and False)
+        GLib.timeout_add(2500, _on_probe_timeout)
         return False
 
-    def _restore_offline_ui(self):
+    def _restore_offline_ui(self, session_id=None):
+        if session_id is not None and session_id != self.disc_session_id:
+            return False
+        if self.drive_state != "DISC_READY":
+            return False
         if self.title_label.get_label() == _("Identifying album…"):
             row = self.track_listbox.get_row_at_index(self.current_track - 1)
-            self.title_label.set_label(row.get_title() if row else _("Track %d") % self.current_track)
+            raw_title = getattr(row, "raw_title", None) if row else None
+            self.title_label.set_label(raw_title or (_("Track %d") % self.current_track))
             self.artist_label.set_label(_("Audio CD"))
-            if self.pref_autoplay:
+            self._notify_mpris()
+            if self.pref_autoplay and self.mpris_status == "Stopped":
                 self._play_track(1)
         return False
 
     def _download_image(self, url):
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (JustCD/1.0)'})
+        req = urllib.request.Request(url, headers={'User-Agent': 'JustCD/1.1.0 ( https://github.com/marcopcabrera/JustCD )'})
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = resp.read()
             loader = GdkPixbuf.PixbufLoader()
@@ -1014,13 +1177,16 @@ class JustCDWindow(Adw.ApplicationWindow):
             return loader.get_pixbuf()
         return None
 
-    def _fetch_metadata_and_cover(self, discid):
+    def _fetch_metadata_and_cover(self, discid, session_id):
         album, artist = _("Unknown Album"), _("Unknown Artist")
         release_id, release_group_id, tracks = None, None, []
 
         try:
             mb_url = f"https://musicbrainz.org/ws/2/discid/{discid}?fmt=json&inc=recordings+artists+release-groups"
-            req = urllib.request.Request(mb_url, headers={'User-Agent': 'JustCD/1.0 ( marco@example.com )'})
+            req = urllib.request.Request(
+                mb_url,
+                headers={'User-Agent': 'JustCD/1.1.0 ( https://github.com/marcopcabrera/JustCD )'}
+            )
             with urllib.request.urlopen(req, timeout=5) as resp:
                 data = json.loads(resp.read().decode())
                 releases = data.get("releases", [])
@@ -1029,19 +1195,48 @@ class JustCDWindow(Adw.ApplicationWindow):
                     release_id = rel.get("id")
                     release_group_id = rel.get("release-group", {}).get("id")
                     album = rel.get("title", album)
-                    artist = rel.get("artist-credit", [{}])[0].get("name", artist)
-                    tracks = rel.get("media", [{}])[0].get("tracks", [])
-                    GLib.idle_add(self._apply_musicbrainz_metadata, album, artist, tracks)
+
+                    artist_credits = rel.get("artist-credit", [])
+                    if artist_credits:
+                        artist = "".join(
+                            ac.get("name", "") + ac.get("joinphrase", "")
+                            for ac in artist_credits
+                        ).strip() or artist
+
+                    # Buscar el disco exacto en álbumes multidisco por discid
+                    media_list = rel.get("media", [])
+                    chosen_medium = None
+                    for m in media_list:
+                        if any(d.get("id") == discid for d in m.get("discs", [])):
+                            chosen_medium = m
+                            break
+                    if chosen_medium is None and media_list:
+                        chosen_medium = media_list[0]
+
+                    tracks = chosen_medium.get("tracks", []) if chosen_medium else []
+                    if tracks:
+                        GLib.idle_add(self._apply_musicbrainz_metadata, album, artist, tracks, session_id)
+                    else:
+                        GLib.idle_add(self._restore_offline_ui, session_id)
+                else:
+                    GLib.idle_add(self._restore_offline_ui, session_id)
         except Exception:
-            GLib.idle_add(self._restore_offline_ui)
+            GLib.idle_add(self._restore_offline_ui, session_id)
+
+        if session_id != self.disc_session_id:
+            return
 
         pixbuf = None
         if release_id:
-            try: pixbuf = self._download_image(f"https://coverartarchive.org/release/{release_id}/front-500")
-            except Exception: pass
+            try:
+                pixbuf = self._download_image(f"https://coverartarchive.org/release/{release_id}/front-500")
+            except Exception:
+                pass
         if not pixbuf and release_group_id:
-            try: pixbuf = self._download_image(f"https://coverartarchive.org/release-group/{release_group_id}/front-500")
-            except Exception: pass
+            try:
+                pixbuf = self._download_image(f"https://coverartarchive.org/release-group/{release_group_id}/front-500")
+            except Exception:
+                pass
 
         if not pixbuf and album != _("Unknown Album"):
             try:
@@ -1053,20 +1248,88 @@ class JustCDWindow(Adw.ApplicationWindow):
                     results = itunes_data.get("results", [])
                     if results:
                         art_url = results[0].get("artworkUrl100", "").replace("100x100bb", "600x600bb")
-                        if art_url: pixbuf = self._download_image(art_url)
-            except Exception: pass
+                        if art_url:
+                            pixbuf = self._download_image(art_url)
+            except Exception:
+                pass
 
-        if pixbuf:
-            GLib.idle_add(self._apply_cover_art, pixbuf)
+        if pixbuf and session_id == self.disc_session_id:
+            GLib.idle_add(self._apply_cover_art, pixbuf, session_id)
 
-    def _apply_cover_art(self, pixbuf):
+    def _save_rounded_mpris_cover(self, pixbuf, output_path, size=256, radius_ratio=0.042):
+        import cairo
+
+        # Recortar al centro si la carátula no es perfectamente cuadrada
+        w, h = pixbuf.get_width(), pixbuf.get_height()
+        if w != h:
+            side = min(w, h)
+            pixbuf = pixbuf.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side)
+
+        scaled = pixbuf.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+        ok, png_bytes = scaled.save_to_bufferv("png", [], [])
+        if not ok:
+            raise RuntimeError("No se pudo codificar la carátula a PNG")
+
+        src_surface = cairo.ImageSurface.create_from_png(io.BytesIO(png_bytes))
+        dst_surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+        ctx = cairo.Context(dst_surface)
+
+        # 0.042 en 48x48 px equivale exactamente a 2px visuales de curva en las esquinas
+        r = size * radius_ratio
+        ctx.new_sub_path()
+        ctx.arc(size - r, r, r, -math.pi / 2, 0)
+        ctx.arc(size - r, size - r, r, 0, math.pi / 2)
+        ctx.arc(r, size - r, r, math.pi / 2, math.pi)
+        ctx.arc(r, r, r, math.pi, 3 * math.pi / 2)
+        ctx.close_path()
+        ctx.clip()
+
+        ctx.set_source_surface(src_surface, 0, 0)
+        ctx.paint()
+        dst_surface.write_to_png(output_path)
+
+    def _apply_cover_art(self, pixbuf, session_id=None):
+        if session_id is not None and session_id != self.disc_session_id:
+            return False
+        if self.drive_state != "DISC_READY":
+            return False
+
         self.current_cover_pixbuf = pixbuf
         self._update_cover_size()
+
+        # Guardar carátula PNG con esquinas redondeadas (2px visuales) visible por GNOME Shell
+        try:
+            cache_dir = os.path.join(GLib.get_user_cache_dir(), "justcd")
+            os.makedirs(cache_dir, exist_ok=True)
+            if self.current_cover_path and os.path.exists(self.current_cover_path):
+                try:
+                    os.remove(self.current_cover_path)
+                except Exception:
+                    pass
+            self._cover_counter += 1
+            cover_path = os.path.join(cache_dir, f"cover_{self._cover_counter}.png")
+            try:
+                self._save_rounded_mpris_cover(pixbuf, cover_path)
+            except Exception:
+                pixbuf.savev(cover_path, "png", [], [])
+            self.current_cover_path = cover_path
+            self.current_cover_uri = GLib.filename_to_uri(cover_path, None)
+        except Exception:
+            self.current_cover_path = None
+            self.current_cover_uri = None
+
+        self._notify_mpris()
         return False
 
-    def _apply_musicbrainz_metadata(self, album, artist, tracks):
+    def _apply_musicbrainz_metadata(self, album, artist, tracks, session_id=None):
+        if session_id is not None and session_id != self.disc_session_id:
+            return False
+        if self.drive_state != "DISC_READY" or not tracks:
+            return False
+
         self.current_album = album
         self.current_artist = artist
+        self.current_track_artist = artist
         self.artist_label.set_label(f"{artist} — {album}")
         self.current_indicator = None
         self.total_tracks = len(tracks)
@@ -1076,14 +1339,25 @@ class JustCDWindow(Adw.ApplicationWindow):
 
         for tr in tracks:
             num = int(tr.get("position", 1))
-            title = tr.get("title", _("Track %d") % num).replace("&", "&amp;")
+            raw_title = tr.get("title") or (_("Track %d") % num)
+
+            tr_credits = tr.get("artist-credit") or tr.get("recording", {}).get("artist-credit")
+            if tr_credits:
+                tr_artist = "".join(
+                    ac.get("name", "") + ac.get("joinphrase", "")
+                    for ac in tr_credits
+                ).strip() or artist
+            else:
+                tr_artist = artist
 
             length_ms = tr.get("length")
             duration_str = self._format_time(length_ms / 1000) if length_ms else ""
 
             row = Adw.ActionRow()
-            row.set_title(f"{num}. {title}")
-            row.set_subtitle(artist)
+            row.set_title(GLib.markup_escape_text(f"{num}. {raw_title}"))
+            row.set_subtitle(GLib.markup_escape_text(tr_artist))
+            row.raw_title = raw_title
+            row.raw_artist = tr_artist
             row.track_num = num
             row.set_activatable(True)
             row.set_title_lines(1)
@@ -1102,15 +1376,20 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.track_listbox.append(row)
 
         if self.current_track <= len(tracks):
-            self.title_label.set_label(tracks[self.current_track - 1].get("title", _("Track %d") % self.current_track).replace("&", "&amp;"))
             active_row = self.track_listbox.get_row_at_index(self.current_track - 1)
             if active_row:
+                self.title_label.set_label(active_row.raw_title)
+                self.current_track_artist = active_row.raw_artist
                 self.ignore_row_activated = True
                 self.track_listbox.select_row(active_row)
                 active_row.grab_focus()
                 self.ignore_row_activated = False
+                if self.mpris_status == "Playing":
+                    active_row.indicator.set_visible(True)
+                    self.current_indicator = active_row.indicator
 
         self._set_controls_sensitive(True)
+        self._notify_mpris()
         if self.pref_autoplay and self.mpris_status == "Stopped":
             self._play_track(1)
         return False
@@ -1133,14 +1412,20 @@ class JustCDWindow(Adw.ApplicationWindow):
             tag_list = message.parse_tag()
             discid = None
             succ, val = tag_list.get_string("musicbrainz-discid")
-            if succ and val: discid = val
+            if succ and val:
+                discid = val
             else:
                 succ, val = tag_list.get_string("discid")
-                if succ and val: discid = val
+                if succ and val:
+                    discid = val
 
-            if discid and not self.mbid_fetched:
+            if discid and not self.mbid_fetched and self.pref_fetch_online:
                 self.mbid_fetched = True
-                threading.Thread(target=self._fetch_metadata_and_cover, args=(discid,), daemon=True).start()
+                threading.Thread(
+                    target=self._fetch_metadata_and_cover,
+                    args=(discid, self.disc_session_id),
+                    daemon=True
+                ).start()
 
     def _handle_track_finished(self):
         self._on_next_clicked(None)
@@ -1155,7 +1440,8 @@ class JustCDWindow(Adw.ApplicationWindow):
 
         row = self.track_listbox.get_row_at_index(track_number - 1)
         if row:
-            self.title_label.set_label(row.get_title())
+            self.title_label.set_label(getattr(row, "raw_title", row.get_title()))
+            self.current_track_artist = getattr(row, "raw_artist", self.current_artist)
             self.ignore_row_activated = True
             self.track_listbox.select_row(row)
             row.grab_focus()
@@ -1180,6 +1466,21 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.btn_play_pause.add_css_class("suggested-action")
             if not self.timer_id:
                 self.timer_id = GLib.timeout_add(250, self._update_ui_timer)
+            self._notify_mpris()
+
+    def _mpris_play(self):
+        if not self.btn_play_pause.get_sensitive():
+            return False
+        _, state, _ = self.player.get_state(0)
+        if state != Gst.State.PLAYING:
+            self._on_play_pause_clicked(None)
+        return False
+
+    def _mpris_pause(self):
+        _, state, _ = self.player.get_state(0)
+        if state == Gst.State.PLAYING:
+            self._on_play_pause_clicked(None)
+        return False
 
     def _on_play_pause_clicked(self, button):
         success, state, pending = self.player.get_state(0)
@@ -1191,6 +1492,7 @@ class JustCDWindow(Adw.ApplicationWindow):
             if self.timer_id:
                 GLib.source_remove(self.timer_id)
                 self.timer_id = None
+            self._notify_mpris()
         elif state == Gst.State.PAUSED:
             self.player.set_state(Gst.State.PLAYING)
             self.mpris_status = "Playing"
@@ -1198,6 +1500,7 @@ class JustCDWindow(Adw.ApplicationWindow):
             self.btn_play_pause.add_css_class("suggested-action")
             if not self.timer_id:
                 self.timer_id = GLib.timeout_add(250, self._update_ui_timer)
+            self._notify_mpris()
         else:
             self._play_track(self.current_track)
 
@@ -1220,6 +1523,8 @@ class JustCDWindow(Adw.ApplicationWindow):
         if self.timer_id:
             GLib.source_remove(self.timer_id)
             self.timer_id = None
+
+        self._notify_mpris()
 
     def _on_prev_clicked(self, button):
         success, position = self.player.query_position(Gst.Format.TIME)
@@ -1250,7 +1555,8 @@ class JustCDWindow(Adw.ApplicationWindow):
                     self._reset_unplayed_tracks()
                 else:
                     self._set_ui_stopped()
-                    if self.pref_autoeject: self._on_eject_clicked(self.btn_eject)
+                    if self.pref_autoeject:
+                        self._on_eject_clicked(self.btn_eject)
                     return
 
             if self.unplayed_tracks:
@@ -1270,8 +1576,10 @@ class JustCDWindow(Adw.ApplicationWindow):
                     self._on_eject_clicked(self.btn_eject)
 
     def _on_track_row_activated(self, listbox, row):
-        if self.ignore_row_activated: return
-        if hasattr(row, "track_num"): self._play_track(row.track_num)
+        if self.ignore_row_activated:
+            return
+        if hasattr(row, "track_num"):
+            self._play_track(row.track_num)
 
     def _on_slider_change_value(self, slider, scroll, value):
         self.is_seeking = True
@@ -1289,18 +1597,31 @@ class JustCDWindow(Adw.ApplicationWindow):
         else:
             self.vol_slider.set_value(getattr(self, "saved_volume_before_mute", 0.8))
 
+    def _update_volume_icon(self, val):
+        if val == 0:
+            self.btn_vol_mute.set_icon_name("audio-volume-muted-symbolic")
+        elif val < 0.5:
+            self.btn_vol_mute.set_icon_name("audio-volume-low-symbolic")
+        else:
+            self.btn_vol_mute.set_icon_name("audio-volume-medium-symbolic")
+
     def _on_volume_changed(self, slider):
         val = slider.get_value()
         if self.player:
             self.player.set_property("volume", val)
 
-        if val == 0: self.btn_vol_mute.set_icon_name("audio-volume-muted-symbolic")
-        elif val < 0.5: self.btn_vol_mute.set_icon_name("audio-volume-low-symbolic")
-        else: self.btn_vol_mute.set_icon_name("audio-volume-medium-symbolic")
+        self._update_volume_icon(val)
 
         if val > 0:
             self.pref_volume = val
-            self._save_preferences()
+            if self._vol_save_timer_id:
+                GLib.source_remove(self._vol_save_timer_id)
+            self._vol_save_timer_id = GLib.timeout_add(300, self._flush_volume_preference)
+
+    def _flush_volume_preference(self):
+        self._vol_save_timer_id = None
+        self._save_preferences()
+        return False
 
     def _format_time(self, seconds):
         mins = int(seconds // 60)
@@ -1308,7 +1629,8 @@ class JustCDWindow(Adw.ApplicationWindow):
         return f"{mins:02d}:{secs:02d}"
 
     def _update_ui_timer(self):
-        if not self.player or self.is_seeking: return True
+        if not self.player or self.is_seeking:
+            return True
         success, duration = self.player.query_duration(Gst.Format.TIME)
         if success and duration > 0:
             self.duration_seconds = duration / Gst.SECOND
@@ -1326,15 +1648,19 @@ class JustCDWindow(Adw.ApplicationWindow):
     def _on_eject_clicked(self, button):
         self._set_ui_stopped()
         device = self._get_active_device()
+        CDROMEJECT = 0x5309
         CDROMCLOSETRAY = 0x5319
 
         if self.drive_state == "TRAY_OPEN":
+            fd = None
             try:
                 fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
                 fcntl.ioctl(fd, CDROMCLOSETRAY, 0)
-                os.close(fd)
             except Exception:
                 subprocess.run(["flatpak-spawn", "--host", "eject", "-t", device], capture_output=True)
+            finally:
+                if fd is not None:
+                    os.close(fd)
             self.drive_state = "READING"
             self.btn_eject.set_tooltip_text(_("Eject disc"))
             self.title_label.set_label(_("Reading CD…"))
@@ -1342,6 +1668,7 @@ class JustCDWindow(Adw.ApplicationWindow):
             GLib.timeout_add(1500, self._start_disc_read, 8)
             return
 
+        ejected = False
         try:
             active_node = device.replace("/dev/", "")
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
@@ -1357,10 +1684,25 @@ class JustCDWindow(Adw.ApplicationWindow):
                 "org.freedesktop.UDisks2.Drive", None
             )
             drive_proxy.call_sync("Eject", GLib.Variant("(a{sv})", ({},)), Gio.DBusCallFlags.NONE, -1, None)
+            ejected = True
         except Exception:
+            pass
+
+        if not ejected:
+            fd = None
+            try:
+                fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+                fcntl.ioctl(fd, CDROMEJECT, 0)
+                ejected = True
+            except Exception:
+                pass
+            finally:
+                if fd is not None:
+                    os.close(fd)
+
+        if not ejected:
             subprocess.run(["flatpak-spawn", "--host", "eject", device], capture_output=True)
 
-        self.drive_state = "TRAY_OPEN"
         self._on_disc_removed()
 
     def _on_shuffle_toggled(self, button):
@@ -1396,5 +1738,6 @@ class JustCDWindow(Adw.ApplicationWindow):
 
     def _reset_unplayed_tracks(self):
         row_count = 0
-        while self.track_listbox.get_row_at_index(row_count) is not None: row_count += 1
+        while self.track_listbox.get_row_at_index(row_count) is not None:
+            row_count += 1
         self.unplayed_tracks = [i for i in range(1, max(self.total_tracks, row_count, 1) + 1) if i != self.current_track]
