@@ -212,7 +212,7 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.parent = parent
 
         # Tamaño amplio y cómodo
-        self.set_default_size(640, 615)
+        self.set_default_size(640, 625)
 
         page = Adw.PreferencesPage()
         page.set_title(_("General"))

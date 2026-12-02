@@ -180,3 +180,12 @@ msgstr "Predeterminado del sistema"
 
 msgid "Restart required to apply changes"
 msgstr "Se requiere reiniciar para aplicar los cambios"
+
+msgid "Hardware"
+msgstr "Hardware"
+
+msgid "Optical Drive"
+msgstr "Unidad óptica"
+
+msgid "Select which CD drive to use"
+msgstr "Seleccione qué unidad de CD desea utilizar"
