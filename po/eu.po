@@ -87,8 +87,8 @@ msgstr "Laguntza teknikoa"
 msgid "Close tray"
 msgstr "Itxi erretilua"
 
-msgid "Tray Open / No CD"
-msgstr "Erretilua irekita / CDrik ez"
+msgid "Tray Open"
+msgstr "Erretilua irekita"
 
 #, python-format
 msgid "Track %d"

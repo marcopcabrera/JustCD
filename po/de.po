@@ -87,8 +87,8 @@ msgstr "Technische Unterstützung"
 msgid "Close tray"
 msgstr "Schublade schließen"
 
-msgid "Tray Open / No CD"
-msgstr "Schublade offen / Keine CD"
+msgid "Tray Open"
+msgstr "Schublade offen"
 
 #, python-format
 msgid "Track %d"

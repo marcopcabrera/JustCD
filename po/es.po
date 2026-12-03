@@ -113,8 +113,8 @@ msgid "Close tray"
 msgstr "Cerrar bandeja"
 
 #: src/window.py:489
-msgid "Tray Open / No CD"
-msgstr "Bandeja abierta / Sin CD"
+msgid "Tray Open"
+msgstr "Bandeja abierta"
 
 #: src/window.py:497
 #, python-format

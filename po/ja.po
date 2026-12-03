@@ -87,8 +87,8 @@ msgstr "技術支援"
 msgid "Close tray"
 msgstr "トレイを閉じる"
 
-msgid "Tray Open / No CD"
-msgstr "トレイが開いています / CDがありません"
+msgid "Tray Open"
+msgstr "トレイが開いています"
 
 #, python-format
 msgid "Track %d"

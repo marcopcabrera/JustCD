@@ -87,8 +87,8 @@ msgstr "Assistència tècnica"
 msgid "Close tray"
 msgstr "Tanca la safata"
 
-msgid "Tray Open / No CD"
-msgstr "Safata oberta / Sense CD"
+msgid "Tray Open"
+msgstr "Safata oberta"
 
 #, python-format
 msgid "Track %d"

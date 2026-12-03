@@ -87,8 +87,8 @@ msgstr "Assistance technique"
 msgid "Close tray"
 msgstr "Fermer le tiroir"
 
-msgid "Tray Open / No CD"
-msgstr "Tiroir ouvert / Aucun CD"
+msgid "Tray Open"
+msgstr "Tiroir ouvert"
 
 #, python-format
 msgid "Track %d"

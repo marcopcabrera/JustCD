@@ -87,8 +87,8 @@ msgstr "技术协助"
 msgid "Close tray"
 msgstr "关闭托盘"
 
-msgid "Tray Open / No CD"
-msgstr "托盘已打开 / 无 CD"
+msgid "Tray Open"
+msgstr "托盘已打开"
 
 #, python-format
 msgid "Track %d"

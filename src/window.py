@@ -3,6 +3,7 @@ import gi
 import os
 import io
 import math
+import time
 import glob
 import threading
 import urllib.request
@@ -212,7 +213,7 @@ class PreferencesDialog(Adw.PreferencesWindow):
         self.parent = parent
 
         # Tamaño amplio y cómodo
-        self.set_default_size(640, 625)
+        self.set_default_size(640, 615)
 
         page = Adw.PreferencesPage()
         page.set_title(_("General"))
@@ -378,6 +379,7 @@ class JustCDWindow(Adw.ApplicationWindow):
 
         # Máquina de estados del hardware
         self.drive_state = "UNKNOWN"
+        self._tray_transition_until = 0.0
 
         self._setup_player()
         self._build_ui()
@@ -888,7 +890,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         # 1. Comprobar primero la unidad activa
         active_dev = self._get_active_device()
         fd = None
-        status = 0
+        status = -1
         try:
             fd = os.open(active_dev, os.O_RDONLY | os.O_NONBLOCK)
             status = fcntl.ioctl(fd, 0x5326, 0)  # CDROM_DRIVE_STATUS
@@ -908,16 +910,32 @@ class JustCDWindow(Adw.ApplicationWindow):
                 active_dev = found_dev
                 status = 4
 
-        # 3. Procesar estado de forma estable
+        # Esperar mientras el motor de la bandeja termina de abrir o cerrar
+        if time.monotonic() < self._tray_transition_until:
+            if self.drive_state == "TRAY_OPEN" and status != 2:
+                return True
+            if self.drive_state == "BUSY" and status == 2:
+                return True
+
+        # 3. Procesar estado real del hardware:
+        #    4 = CDS_DISC_OK, 3 = CDS_DRIVE_NOT_READY, 2 = CDS_TRAY_OPEN, 1/0 = CDS_NO_DISC / NO_INFO
         if status == 4:
-            if self.drive_state != "DISC_READY":
+            if self.drive_state not in ("DISC_READY", "UNREADABLE"):
                 print(f"[HARDWARE] Disco listo en {active_dev}. Despertando y leyendo...")
                 self.drive_state = "READING"
                 self._start_disc_read(8)
-        else:
-            if self.drive_state == "DISC_READY" or self.drive_state == "UNKNOWN":
-                self.drive_state = "TRAY_OPEN"
+        elif status == 3:
+            if self.drive_state != "BUSY":
+                self.drive_state = "BUSY"
+                self.btn_eject.set_tooltip_text(_("Eject disc"))
+                self.title_label.set_label(_("Reading CD…"))
+                self.artist_label.set_label(_("Loading tracks…"))
+        elif status == 2:
+            if self.drive_state != "TRAY_OPEN":
                 self._on_disc_removed()
+        else:
+            if self.drive_state != "NO_DISC":
+                self._on_no_disc()
 
         return True
 
@@ -952,8 +970,20 @@ class JustCDWindow(Adw.ApplicationWindow):
                 GLib.timeout_add(1000, self._start_disc_read, retries - 1)
                 return False
             else:
-                self.drive_state = "TRAY_OPEN"
-                self._clear_all_metadata(_("Insert an Audio CD"))
+                status = -1
+                if fd is not None:
+                    try:
+                        status = fcntl.ioctl(fd, 0x5326, 0)
+                    except Exception:
+                        pass
+                if status == 2:
+                    self._on_disc_removed()
+                elif status == 4:
+                    self.drive_state = "UNREADABLE"
+                    self.btn_eject.set_tooltip_text(_("Eject disc"))
+                    self._clear_all_metadata(_("Insert an Audio CD"))
+                else:
+                    self._on_no_disc()
         finally:
             if fd is not None:
                 os.close(fd)
@@ -1002,8 +1032,9 @@ class JustCDWindow(Adw.ApplicationWindow):
             if media_val is not None and not media_val.get_string():
                 disc_ejected = True
 
-            if disc_ejected and self.drive_state == "DISC_READY":
+            if disc_ejected and self.drive_state in ("DISC_READY", "UNREADABLE"):
                 print(f"[HARDWARE] Disco de la unidad activa ({active_node}) expulsado.")
+                self._tray_transition_until = time.monotonic() + 2.0
                 GLib.idle_add(self._on_disc_removed)
 
     def _on_disc_removed(self):
@@ -1011,7 +1042,15 @@ class JustCDWindow(Adw.ApplicationWindow):
         self.disc_session_id += 1
         self._set_ui_stopped()
         self.btn_eject.set_tooltip_text(_("Close tray"))
-        self._clear_all_metadata(_("Tray Open / No CD"))
+        self._clear_all_metadata(_("Tray Open"))
+        return False
+
+    def _on_no_disc(self):
+        self.drive_state = "NO_DISC"
+        self.disc_session_id += 1
+        self._set_ui_stopped()
+        self.btn_eject.set_tooltip_text(_("Eject disc"))
+        self._clear_all_metadata(_("Insert an Audio CD"))
         return False
 
     def _populate_tracklist_default(self, total):
@@ -1661,11 +1700,11 @@ class JustCDWindow(Adw.ApplicationWindow):
             finally:
                 if fd is not None:
                     os.close(fd)
-            self.drive_state = "READING"
+            self._tray_transition_until = time.monotonic() + 3.0
+            self.drive_state = "BUSY"
             self.btn_eject.set_tooltip_text(_("Eject disc"))
             self.title_label.set_label(_("Reading CD…"))
             self.artist_label.set_label(_("Loading tracks…"))
-            GLib.timeout_add(1500, self._start_disc_read, 8)
             return
 
         ejected = False
@@ -1703,6 +1742,7 @@ class JustCDWindow(Adw.ApplicationWindow):
         if not ejected:
             subprocess.run(["flatpak-spawn", "--host", "eject", device], capture_output=True)
 
+        self._tray_transition_until = time.monotonic() + 2.5
         self._on_disc_removed()
 
     def _on_shuffle_toggled(self, button):

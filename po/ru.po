@@ -87,8 +87,8 @@ msgstr "Техническая помощь"
 msgid "Close tray"
 msgstr "Закрыть лоток"
 
-msgid "Tray Open / No CD"
-msgstr "Лоток открыт / Нет CD"
+msgid "Tray Open"
+msgstr "Лоток открыт"
 
 #, python-format
 msgid "Track %d"
